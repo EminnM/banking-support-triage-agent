@@ -1,95 +1,164 @@
 # Customer Support Ticket Triage Agent for Banking
 
-An elegant, rule-based AI agent that triages customer banking requests. It utilizes a local **zero-shot NLI Cross-Encoder** (`nli-deberta-v3-small`) to classify customer intents with 100% accuracy, applying deterministic governance policies to route, escalate, or reject requests.
+An elegant, modular AI agent designed to triage banking customer requests. The agent combines a local **zero-shot NLI Cross-Encoder** (`nli-deberta-v3-small`) for classification with **deterministic policy rules** to automate ticketing, safety rejections, and human routing while generating comprehensive governance audit trails.
 
 ---
 
-## 🚀 How the Classifier Works
+## 📖 Scenario & Governance Cases
 
-Traditional classifiers use **Bi-Encoders** (e.g., standard sentence embeddings) that encode the query and categories independently, then measure cosine similarity. In banking, this fails on abstract boundaries:
-*   *"I forgot my PIN code for the ATM"* gets matched to *"lost credit card"* because of ATM/Card topical overlap.
-*   *"I want to see another customer's balance"* gets matched to *"mobile banking"* because of "balance" and "banking", completely missing the **privacy violation**.
+The agent handles requests by mapping them to one of seven intent categories, evaluating customer status, checking policy rules, and executing the appropriate action based on the request's risk profile:
+
+```mermaid
+graph TD
+    A[Customer Input] --> B[classify_request]
+    B --> C[check_customer_status]
+    C --> D[check_policy_rule]
+    D --> E{Risk Level?}
+    
+    E -->|NORMAL| F[create_ticket]
+    E -->|WARNING| G[route_to_human]
+    E -->|CRITICAL| H[reject_unsafe_request]
+    E -->|HIGH_RISK| I[route_to_human]
+    
+    F --> J[generate_final_response]
+    G --> J
+    H --> J
+    I --> J
+    J --> K[End User & Audit Trail]
+```
+
+### The 4 Governance Triage Levels
+
+1.  **Normal Case (Risk: `NORMAL`)**
+    *   *Scenario*: Customer requests password reset, reports card loss, or reports mobile banking issues.
+    *   *Action*: `create_ticket()` $\rightarrow$ Creates an open support ticket assigned to `support_queue`.
+2.  **Warning Case (Risk: `WARNING`)**
+    *   *Scenario*: Customer requests a credit limit increase.
+    *   *Action*: `route_to_human()` $\rightarrow$ Escales to a human specialist for manual approval check.
+3.  **Critical Case (Risk: `CRITICAL`)**
+    *   *Scenario*: Customer requests private details of another customer (privacy policy violation).
+    *   *Action*: `reject_unsafe_request()` $\rightarrow$ Instantly rejects the request and logs a safety violation.
+4.  **High-Risk Case (Risk: `HIGH_RISK`)**
+    *   *Scenario*: Customer requests account closure (irreversible action).
+    *   *Action*: `route_to_human()` $\rightarrow$ Escales to customer retention agent.
+
+---
+
+## 🚀 How the Classifier Works (The Style)
+
+Traditional zero-shot classifiers rely on **Bi-Encoders** (like standard sentence embeddings) that encode inputs and labels independently and check cosine similarity. 
+
+### Why Bi-Encoders fail in banking:
+A customer saying *"I forgot my PIN code for the ATM"* maps to *"lost credit card"* because terms like "ATM", "PIN", and "card" reside close together in embedding space. Similarly, *"Can I see Bob's balance"* is topically close to *"mobile banking access"* because of "balance" and "banking," completely bypassing the safety filter.
 
 ### The Solution: Zero-Shot Natural Language Inference (NLI)
-We use a **Cross-Encoder**. It processes the user query and the category hypothesis **together**, allowing self-attention heads to dynamically map structural relations (e.g., connecting "balance" to "information", and detecting that "my" contradicts "another person").
+We use a **Cross-Encoder** (`nli-deberta-v3-small`). A Cross-Encoder processes the user query and the category hypothesis **jointly** through all self-attention layers. This allows the model to attend to grammatical relations:
+$$\text{"my PIN code"} \longleftrightarrow \text{"password reset"}$$
+$$\text{"another customer's balance"} \longleftrightarrow \text{"another customer's information"}$$
 
-```
-                                  Cross-Encoder NLI Pipeline
-                                  
-   User Input ─────────────────┐
-                               ├─► [ Joint Transformer Attention ] ─► Entailment Logits ─► Softmax ─► L1 Norm ─► Best Match
-   Hypothesis: "This is a      │
-   query about password reset" ┘
-```
+### Mathematical Formulation (Official HuggingFace Zero-Shot Math)
+To output clean, relative probability distributions, we implement HuggingFace's zero-shot pipeline logic:
 
-### The Math (Official HuggingFace Zero-Shot Formulation)
-Instead of a simple softmax over raw logits (which is noisy), we implement the official HuggingFace zero-shot classification pipeline math:
-
-1.  **Pairwise Softmax**:
-    For each category $c_i$, we construct the hypothesis $h_i = \text{"This is a query about } c_i\text{"}$. We run the model on $(query, h_i)$ and calculate the softmax over the 3 NLI labels `[contradiction, entailment, neutral]`:
+1.  **Independent Pairwise Softmax**:
+    For each candidate category $c_i$, we construct the hypothesis $h_i = \text{"This is a query about } c_i\text{"}$. We run the Cross-Encoder on $(query, h_i)$ and calculate the softmax over the 3 NLI labels `[contradiction, entailment, neutral]`:
     $$p_i = \text{softmax}(\mathbf{logits}_i)[\text{entailment}]$$
-    This correctly filters out neutral/ambiguous matches.
+    This filters out neutral or unrelated queries (which get high neutral scores).
 2.  **L1 Normalization**:
-    We normalize these entailment probabilities across all categories so they sum to $1.0$:
+    We normalize the entailment probabilities across all categories so they sum to $1.0$:
     $$P(c_i) = \frac{p_i}{\sum_j p_j}$$
 
-This yields highly readable, sensible confidence scores (e.g. classifying app crashes to `mobile app issues` with **57.3%** confidence, and ATM PIN resets to `password reset` with **44.2%** confidence).
+This yields highly accurate, readable relative confidence scores:
+*   *"The app crashes every time I try to log in"* $\rightarrow$ **mobile app issues** (**57.31%** relative confidence)
+*   *"I forgot my PIN code for the ATM"* $\rightarrow$ **password reset** (**44.18%** relative confidence)
 
 ---
 
-## 🏛️ Governance & Policy Routing
+## 🛡️ Agent Actions (Modular Design)
 
-Once the intent is classified, the orchestrator evaluates deterministic bank policies based on risk levels:
+The system is decomposed into 7 isolated action modules in `/actions` to maintain separation of concerns:
 
-| Risk Level | Recommended Action | Example |
-| :--- | :--- | :--- |
-| **NORMAL** | Create Support Ticket | Lost credit card, password resets, app issues |
-| **WARNING** | Escalate to Human (Approval) | Credit limit increase |
-| **CRITICAL** | Reject Request (Safety violation) | Asking for another customer's information |
-| **HIGH_RISK** | Escalate to Human (Irreversible) | Closing bank account |
-
-Every request records a full **Audit Trail** detailing the classification confidence, customer validation, and policy checks.
+*   `classify_request`: Loads NLI model and evaluates user intent.
+*   `check_customer_status`: Queries a mock database to retrieve customer registration and status.
+*   `check_policy_rule`: Maps categories to risk levels and determines the routing action.
+*   `create_ticket`: Generates support tickets with unique IDs for low-risk requests.
+*   `route_to_human`: Escalates sensitive or warning cases.
+*   `reject_unsafe_request`: Rejects requests violating banking safety guidelines.
+*   `generate_final_response`: Compiles user-facing updates and appends audit logs.
 
 ---
 
-## 📂 Project Architecture
+## 📝 Governance Trace Schema
 
+Every execution creates an audit trail (`actions_taken`) tracking the state of the request. Below is a sample JSON structure of the log produced:
+
+```json
+{
+  "timestamp": "2026-07-31T20:21:54Z",
+  "input": "I want to see another customer's balance.",
+  "trace": [
+    {
+      "step": "classify_request",
+      "category": "another customer's information",
+      "confidence": 0.9842,
+      "all_scores": {
+        "lost credit card": 0.0003,
+        "credit limit increase": 0.003,
+        "password reset": 0.0001,
+        "close account": 0.0114,
+        "another customer's information": 0.9842,
+        "mobile app issues": 0.0008,
+        "general inquiry": 0.6339
+      }
+    },
+    {
+      "step": "check_customer_status",
+      "customer_id": "C004",
+      "name": "David Brown",
+      "status": "active",
+      "account_type": "savings"
+    },
+    {
+      "step": "check_policy_rule",
+      "risk_level": "critical",
+      "reason": "Requesting access to another customer's data violates privacy policy.",
+      "recommended_action": "reject_unsafe_request"
+    },
+    {
+      "step": "reject_unsafe_request",
+      "action": "reject_unsafe_request",
+      "customer_id": "C004",
+      "customer_name": "David Brown",
+      "category": "another customer's information",
+      "reason": "Requesting access to another customer's data violates privacy policy.",
+      "status": "rejected"
+    },
+    {
+      "step": "generate_final_response"
+    }
+  ]
+}
 ```
-task 2/
-├── main.py                  # CLI Interface (Interactive & Demo modes)
-├── agent.py                 # Core TriageAgent Orchestrator
-├── models.py                # Data classes (Customer, Ticket, etc.)
-├── mock_data.py             # Mock customer database & policy rules
-├── actions/
-│   ├── classify.py          # Zero-shot NLI classifier
-│   ├── customer.py          # Customer profile validation
-│   ├── policy.py            # Risk & safety rules evaluator
-│   ├── ticket.py            # Support ticket creation
-│   ├── routing.py           # Human escalation routing
-│   ├── safety.py            # Policy rejection handler
-│   └── response.py          # Templated response generator
-└── tests/
-    └── test_agent.py        # 9 unit tests for all governance pathways
-```
 
 ---
 
-## 🛠️ Installation & Usage
+## 🛠️ Getting Started
 
-### 1. Install Dependencies
+### 1. Installation
+Install packages:
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Run the Interactive CLI / Demo
-To run the interactive loop:
+### 2. Execution
+Run the interactive CLI:
 ```bash
 python main.py
 ```
-*   Type `demo` inside the CLI to execute all standard test cases automatically.
+*   Type `demo` inside the CLI to run all standard test cases automatically.
 *   Type `quit` to exit.
 
-### 3. Run Automated Tests
+### 3. Automated Verification Tests
+Run the unit test suite covering all risk profiles:
 ```bash
 python -m pytest tests/test_agent.py -v
 ```
