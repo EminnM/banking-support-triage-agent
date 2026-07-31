@@ -1,0 +1,28 @@
+{
+  "card loss": [
+    "card loss",
+    "I lost my credit card"
+  ],
+  "credit limit": [
+    "credit limit",
+    "I want to increase my credit limit"
+  ],
+  "password reset": [
+    "password reset",
+    "I forgot my password"
+  ],
+  "account closure": [
+    "account closure",
+    "I want to close my account"
+  ],
+  "privacy violation": [
+    "privacy violation"
+  ],
+  "mobile banking": [
+    "mobile banking",
+    "I cannot access my mobile banking"
+  ],
+  "general": [
+    "general"
+  ]
+}
